@@ -8,53 +8,129 @@
 
 {% if result %}
   {% if result.ok %}
-    <p class="pass">PASS — {{ result.n_frames }} 轮输出, 采样 {{ result.n_cycles_modeled }} 拍,
-       全部与参考模型一致(采样/轮次/延迟/确认键位/歧义位图)</p>
+    <p class="pass">PASS — 整轮 {{ result.rounds_completed }} 个, 受检帧 {{ result.n_frames }} 个,
+       复位取消待发帧 {{ result.canceled|length }} 个, 采样 {{ result.n_cycles_modeled }} 拍,
+       全部与参考模型一致(采样/轮次/1..8 拍出帧时限/确认键位/歧义位图)</p>
   {% else %}
-    <p class="fail">FAIL — 发现 {{ result.errors|length }} 处差异:</p>
+    <p class="fail">FAIL — 发现 {{ result.errors|length }} 处差异(漏帧/重帧/错帧):</p>
     <ul>{% for e in result.errors %}<li>{{ e }}</li>{% endfor %}</ul>
   {% endif %}
 
-  <h2>每轮确认输出(帧)</h2>
+  {% if reset_at %}
+  <h2>中途复位(第 {{ reset_at }} 拍)</h2>
+  <p class="muted">
+    复位窗口 3 拍, 窗口内待发帧一律作废; 复位解除后行指针回 row0、帧号从 1 重新计、
+    确认状态从全松开(held=0)开始。
+    {% for r in result.resets %}
+      窗口拍次 {{ r.window[0] }}..{{ r.window[1] }}(扫描段 {{ r.epoch_after }});
+    {% endfor %}
+  </p>
+  {% if result.canceled %}
+  <ul>
+    {% for c in result.canceled %}
+    <li>已取消待发帧: 轮 {{ c.round }} 末行采样拍 {{ c.last_row_cycle }},
+        本应在 cycle {{ c.would_have_cycle }} 出帧, 被第 {{ c.reset_at }} 拍复位作废 —— 不计漏帧。</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% endif %}
+
+  {% if result.partial_final_rows %}
+  <p class="muted">激励结束时末尾残轮仅 {{ result.partial_final_rows }} 行读数(不足八行),
+     按规格不产生受检帧。</p>
+  {% endif %}
+
+  <h2>受检帧逐帧核对({{ result.frame_checks|length }} 个)</h2>
   <p class="muted">位图 64 位, 左为高位(键 r7c7), 右为低位(键 r0c0)。
-     绿=确认按下, 红底=歧义键, 黄底=歧义且沿用上轮状态的按下键。latency 为末行采样到输出的拍数。</p>
-  {% for f in frames %}
-  <h3>轮次 {{ f.frame_id }} @ cycle {{ f.cycle }} (latency={{ f.latency }} 拍,
-      {% if f.latency <= 8 %}<span class="pass">≤8 拍达标</span>{% else %}<span class="fail">超时</span>{% endif %})</h3>
+     绿=确认按下, 红底=歧义键, 黄底=歧义且沿用上轮状态的按下键;
+     蓝框=该位与参考模型不符。latency 为末行采样到实测出帧的拍数(规格 1..8 拍)。</p>
+
+  {% if not result.frame_checks %}
+  <p class="muted">无受检帧(整轮帧均被复位取消, 或没有给足八行读数的轮次)。</p>
+  {% endif %}
+
+  {% for chk in result.frame_checks %}
+  {% set f = chk.expected %}
+  {% set g = chk.got %}
+  <h3>
+    受检帧 #{{ chk.index }} — 轮 {{ f.round if f else '?' }} / frame_id {{ f.frame_id if f else '?' }}
+    {% if chk.ok %}<span class="pass">PASS</span>
+    {% else %}<span class="fail">FAIL: {{ chk.problems|join('; ') }}</span>{% endif %}
+  </h3>
+  <table>
+    <tr><th>项目</th><th>参考模型期望</th><th>DUT 实测</th></tr>
+    <tr>
+      <td>末行采样拍</td>
+      <td>{{ f.last_row_cycle if f else '—' }}</td>
+      <td>{{ g.last_row_cycle if g else '—' }}</td>
+    </tr>
+    <tr>
+      <td>出帧拍次 cycle</td>
+      <td>{{ f.cycle if f else '—' }}</td>
+      <td>{{ g.cycle if g else '缺帧' }}</td>
+    </tr>
+    <tr>
+      <td>latency(1..8 拍)</td>
+      <td>{{ f.latency if f else '—' }}</td>
+      <td>{{ chk.measured_latency if chk.measured_latency is not none else '—' }}</td>
+    </tr>
+    <tr>
+      <td>frame_id</td>
+      <td>{{ f.frame_id if f else '—' }}</td>
+      <td>{{ g.frame_id if g else '缺帧' }}</td>
+    </tr>
+  </table>
+
   <div style="display:flex; gap:24px; flex-wrap:wrap;">
     <div>
-      <div class="muted">确认键位 keys_confirmed</div>
+      <div class="muted">确认键位 keys_confirmed
+        {% if not chk.ok %}<span class="fail">(期望; 蓝框为差异位)</span>{% endif %}</div>
       <div class="grid8">
         <span class="cell lab"></span>
         {% for c in range(7, -1, -1) %}<span class="cell lab">c{{ c }}</span>{% endfor %}
+        {% if f %}
         {% for r in range(7, -1, -1) %}
           <span class="cell lab">r{{ r }}</span>
           {% for c in range(7, -1, -1) %}
             {% set bi = r*8+c %}
             {% set bit_on = f.confirmed[63-bi] == '1' %}
             {% set is_amb = f.ambiguous[63-bi] == '1' %}
-            <span class="cell {% if bit_on and is_amb %}held{% elif bit_on %}on{% elif is_amb %}amb{% endif %}">
+            {% set diff = chk.confirmed_mismatch[63-bi] == '1' %}
+            <span class="cell {% if bit_on and is_amb %}held{% elif bit_on %}on{% elif is_amb %}amb{% endif %} {% if diff %}diff{% endif %}">
               {% if bit_on %}1{% else %}0{% endif %}</span>
           {% endfor %}
         {% endfor %}
+        {% endif %}
       </div>
     </div>
     <div>
-      <div class="muted">歧义位图 keys_ambiguous</div>
+      <div class="muted">歧义位图 keys_ambiguous
+        {% if not chk.ok %}<span class="fail">(期望; 蓝框为差异位)</span>{% endif %}</div>
       <div class="grid8">
         <span class="cell lab"></span>
         {% for c in range(7, -1, -1) %}<span class="cell lab">c{{ c }}</span>{% endfor %}
+        {% if f %}
         {% for r in range(7, -1, -1) %}
           <span class="cell lab">r{{ r }}</span>
           {% for c in range(7, -1, -1) %}
             {% set bi = r*8+c %}
-            <span class="cell {% if f.ambiguous[63-bi] == '1' %}amb{% endif %}">
+            {% set diff = chk.ambiguous_mismatch[63-bi] == '1' %}
+            <span class="cell {% if f.ambiguous[63-bi] == '1' %}amb{% endif %} {% if diff %}diff{% endif %}">
               {{ f.ambiguous[63-bi] }}</span>
           {% endfor %}
         {% endfor %}
+        {% endif %}
       </div>
     </div>
   </div>
+
+  {% if g and not chk.ok %}
+  <details>
+    <summary class="muted">查看 DUT 实测位图</summary>
+    <p class="muted bits">confirmed: {{ g.confirmed }}</p>
+    <p class="muted bits">ambiguous: {{ g.ambiguous }}</p>
+  </details>
+  {% endif %}
   {% endfor %}
 
   <h2>逐拍采样(前 80 拍)</h2>

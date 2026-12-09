@@ -30,7 +30,7 @@ module tb_matrix_scan;
     wire [63:0] keys_ambiguous;
 
     integer stim_fd, trace_fd, code, n_stim, reset_at, i, ones, k;
-    integer cyc, stim_cyc, scan_row;
+    integer cyc, stim_cyc, scan_row, last_row_cyc, frame_latency;
     reg [31:0] frames_seen, expect_id;
 
     reg [511*8-1:0] stim_path;
@@ -80,10 +80,16 @@ module tb_matrix_scan;
                     $display("ASSERT_FAIL cycle=%0d frame_id=%0d expected=%0d",
                              obs_cyc, frame_id, expect_id);
                 expect_id = frame_id + 1;
+                // 实测出帧延迟 = 出帧拍 - 该轮末行(row7)采样拍,
+                // 规格要求落在末行采样后 1..8 拍内。
+                frame_latency = obs_cyc - last_row_cyc;
+                if (frame_latency < 1 || frame_latency > 8)
+                    $display("ASSERT_FAIL cycle=%0d frame latency=%0d out of 1..8",
+                             obs_cyc, frame_latency);
                 if (trace_fd != 0)
                     $fwrite(trace_fd,
-                      "{\"event\":\"frame\",\"cycle\":%0d,\"frame_id\":%0d,\"latency\":%0d,\"confirmed\":\"%064b\",\"ambiguous\":\"%064b\"}\n",
-                      obs_cyc, frame_id, 1,
+                      "{\"event\":\"frame\",\"cycle\":%0d,\"frame_id\":%0d,\"latency\":%0d,\"last_row_cycle\":%0d,\"confirmed\":\"%064b\",\"ambiguous\":\"%064b\"}\n",
+                      obs_cyc, frame_id, frame_latency, last_row_cyc,
                       keys_confirmed, keys_ambiguous);
             end
         end
@@ -134,6 +140,7 @@ module tb_matrix_scan;
         stim_cyc    = 0;
         cyc         = 0;
         scan_row    = 0;
+        last_row_cyc = 0;        // 最近一次末行(row7)采样拍, 供延迟核对
         frames_seen = 0;
         expect_id   = 1;
         repeat (3) @(posedge clk);
@@ -149,6 +156,8 @@ module tb_matrix_scan;
             @(posedge clk);           // DUT 在本沿采样 scan_row
             @(negedge clk);
             observe(cyc, 1);
+            if (scan_row == ROW_N-1)
+                last_row_cyc = cyc;   // 记录本拍为该轮末行采样拍
             scan_row = (scan_row + 1) % ROW_N;
 
             // 中途复位: 本拍采样后无条件插入 3 拍复位(激励不足则提前结束)
@@ -160,9 +169,10 @@ module tb_matrix_scan;
                     if (stim_cyc < n_stim) stim_cyc = stim_cyc + 1;
                 end
                 @(negedge clk);
-                rst_n     = 1'b1;
-                expect_id = 1;
-                scan_row  = 0;        // 复位后从第一行重新扫
+                rst_n        = 1'b1;
+                expect_id    = 1;
+                scan_row     = 0;        // 复位后从第一行重新扫
+                last_row_cyc = 0;        // 末行记录一并清空
             end
         end
 

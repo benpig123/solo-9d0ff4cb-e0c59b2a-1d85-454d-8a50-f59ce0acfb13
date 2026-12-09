@@ -27,6 +27,18 @@ python3 -I tools/gen_random.py --rounds 10 --seed 777 > "$BUILD/reset.stim"
 bash sim/run_sim.sh "$BUILD/reset.stim" "$BUILD/reset" +RESET_AT=27
 python3 tools/refmodel.py "$BUILD/reset.stim" "$BUILD/reset/trace.jsonl" --reset-at 27
 
+# 第三轮随机: 复位恰在末行采样拍(第 8 拍), 专门回归"待发帧被复位作废、
+# 不报漏帧"的边界(旧参考模型曾在此场景误报漏帧)
+python3 -I tools/gen_random.py --rounds 4 --seed 808 > "$BUILD/reset8.stim"
+bash sim/run_sim.sh "$BUILD/reset8.stim" "$BUILD/reset8" +RESET_AT=8
+python3 tools/refmodel.py "$BUILD/reset8.stim" "$BUILD/reset8/trace.jsonl" --reset-at 8
+
+# 针对性复位/漏帧/重帧/错帧分类回归(纯 iverilog + 参考模型, 无 Flask)
+python3 -I tools/reg_reset.py
+
+# 随机差分模糊: 随机长度/按键/复位拍(含末行拍复位作废待发帧), 30 组
+python3 -I tools/fuzz_compare.py --trials 30
+
 echo "== [5/5] Yosys 综合: 可综合性 + 无锁存器 + 单元统计 =="
 if command -v yosys >/dev/null 2>&1; then
     mkdir -p reports
